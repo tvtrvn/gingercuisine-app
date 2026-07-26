@@ -365,7 +365,14 @@ export const DESSERT_CAKE_FLAVORS = [
   { id: "red-velvet", name: "Red velvet cheesecake", price: 0.0 },
 ];
 
+/** Every soup except seafood/oxtail: Large is +$1.45 (owner rule 2026-07-24). */
 export const SOUP_SIZE_OPTIONS = [
+  { id: "small", label: "Small", priceDelta: 0 },
+  { id: "large", label: "Large", priceDelta: 1.45 },
+];
+
+/** Seafood and oxtail soups: Large stays +$2.00. */
+export const SOUP_SIZE_OPTIONS_SEAFOOD_AND_OXTAIL = [
   { id: "small", label: "Small", priceDelta: 0 },
   { id: "large", label: "Large", priceDelta: 2 },
 ];
@@ -383,12 +390,9 @@ export const CHICKEN_PHO_STYLE: AddonOption[] = [
   { id: "pho-chicken-steamed", name: "Steamed chicken", price: 0.0 },
 ];
 
+/** Large-only dishes (e.g. Rare Beef AAA): sold at Large, +$1.45 over base. */
 export const LARGE_ONLY_SIZE_OPTION = [
-  { id: "large", label: "Large", priceDelta: 1.45 }, //seafood and õxtail price delta 2$ total for Large
-];
-
-export const LARGE_ONLY_SIZE_OPTION_SEAFOOD_AND_OXT_PRICE_DELTA = [
-  { id: "large", label: "Large", priceDelta: 2 }, //seafood and õxtail price delta 2$ total for Large
+  { id: "large", label: "Large", priceDelta: 1.45 },
 ];
 
 export const menuCategories: MenuCategory[] = [
@@ -501,7 +505,7 @@ export const menuItems: MenuItem[] = ([
     price: 16.95,
     tags: [],
     availableAddons: SOUP_ADDONS_BASE_WITH_BEEF,
-    availableSizes: SOUP_SIZE_OPTIONS,
+    availableSizes: SOUP_SIZE_OPTIONS_SEAFOOD_AND_OXTAIL,
     defaultSizeId: "small",
   },
   {
@@ -567,7 +571,7 @@ export const menuItems: MenuItem[] = ([
     price: 16.95,
     tags: [],
     availableAddons: TOM_YUM_SEAFOOD_ADDONS,
-    availableSizes: SOUP_SIZE_OPTIONS,
+    availableSizes: SOUP_SIZE_OPTIONS_SEAFOOD_AND_OXTAIL,
     defaultSizeId: "small",
   },
   {

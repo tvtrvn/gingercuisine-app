@@ -60,3 +60,58 @@ describe("menu data integrity", () => {
     expect(orphans).toEqual([]);
   });
 });
+
+/**
+ * Owner pricing law (2026-07-24): a soup's small→Large upgrade costs $1.45,
+ * EXCEPT seafood and oxtail soups where Large stays +$2.00. Encoded as a rule
+ * over the whole catalog so a future hand-edit that drifts fails here.
+ */
+describe("soup Large-upgrade pricing law", () => {
+  const SEAFOOD_OXTAIL_SOUP_IDS = new Set([
+    "pho-oxtail-beef-balls",
+    "tom-yum-seafood",
+  ]);
+  const soupCategories = new Set(["pho", "tom-yum"]);
+
+  const smallLargeSoups = menuItems.filter(
+    (m) =>
+      soupCategories.has(m.categoryId) &&
+      (m.availableSizes ?? []).some((s) => s.id === "small") &&
+      (m.availableSizes ?? []).some((s) => s.id === "large"),
+  );
+
+  it("covers the soups it thinks it covers (guard against silent drift)", () => {
+    expect(smallLargeSoups.length).toBeGreaterThanOrEqual(8);
+    for (const id of SEAFOOD_OXTAIL_SOUP_IDS) {
+      expect(smallLargeSoups.map((m) => m.id)).toContain(id);
+    }
+  });
+
+  it("seafood/oxtail soups: Large is +$2.00", () => {
+    const offenders = smallLargeSoups
+      .filter((m) => SEAFOOD_OXTAIL_SOUP_IDS.has(m.id))
+      .filter(
+        (m) => m.availableSizes!.find((s) => s.id === "large")!.priceDelta !== 2,
+      )
+      .map((m) => m.id);
+    expect(offenders).toEqual([]);
+  });
+
+  it("every other soup: Large is +$1.45", () => {
+    const offenders = smallLargeSoups
+      .filter((m) => !SEAFOOD_OXTAIL_SOUP_IDS.has(m.id))
+      .filter(
+        (m) =>
+          m.availableSizes!.find((s) => s.id === "large")!.priceDelta !== 1.45,
+      )
+      .map((m) => `${m.id}: +$${m.availableSizes!.find((s) => s.id === "large")!.priceDelta}`);
+    expect(offenders).toEqual([]);
+  });
+
+  it("Tom Yum Chicken: Small $15.50, Large $16.95 (the reported fix)", () => {
+    const item = menuItems.find((m) => m.id === "tom-yum-chicken")!;
+    const large = item.availableSizes!.find((s) => s.id === "large")!;
+    expect(item.price).toBe(15.5);
+    expect(item.price + large.priceDelta).toBeCloseTo(16.95, 2);
+  });
+});
