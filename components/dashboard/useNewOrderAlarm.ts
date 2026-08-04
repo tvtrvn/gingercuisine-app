@@ -2,6 +2,8 @@
 
 import { useEffect, useRef, useState } from "react";
 
+import { startBackgroundTicker } from "./backgroundTicker";
+
 /** Custom chime audio file, served from public/sounds/. */
 const SOUND_URL = "/sounds/new-order.mp3";
 /**
@@ -61,7 +63,9 @@ function scheduleGestureFlag(set: (v: boolean) => void, value: boolean) {
 
 export function useNewOrderAlarm(active: boolean): { needsGesture: boolean } {
   const ctxRef = useRef<AudioContext | null>(null);
-  const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  // Stop function for the re-fire loop (worker-backed so the chime keeps its
+  // cadence in hidden tabs — page timers get throttled there).
+  const stopTickerRef = useRef<(() => void) | null>(null);
   const gestureCleanupRef = useRef<(() => void) | null>(null);
   const bufferRef = useRef<AudioBuffer | null>(null);
   const loadingRef = useRef<Promise<AudioBuffer | null> | null>(null);
@@ -104,10 +108,8 @@ export function useNewOrderAlarm(active: boolean): { needsGesture: boolean } {
     };
 
     const teardownInterval = () => {
-      if (intervalRef.current !== null) {
-        clearInterval(intervalRef.current);
-        intervalRef.current = null;
-      }
+      stopTickerRef.current?.();
+      stopTickerRef.current = null;
     };
 
     const removeGestureListeners = () => {
@@ -172,7 +174,7 @@ export function useNewOrderAlarm(active: boolean): { needsGesture: boolean } {
     const startLoop = () => {
       teardownInterval();
       tick();
-      intervalRef.current = setInterval(tick, INTERVAL_MS);
+      stopTickerRef.current = startBackgroundTicker(tick, INTERVAL_MS);
     };
 
     attachResumeThenStart(ctx, startLoop);
@@ -187,10 +189,8 @@ export function useNewOrderAlarm(active: boolean): { needsGesture: boolean } {
   // Close AudioContext once when dashboard unmounts.
   useEffect(() => {
     return () => {
-      if (intervalRef.current !== null) {
-        clearInterval(intervalRef.current);
-        intervalRef.current = null;
-      }
+      stopTickerRef.current?.();
+      stopTickerRef.current = null;
       if (sourceRef.current) {
         try {
           sourceRef.current.stop();

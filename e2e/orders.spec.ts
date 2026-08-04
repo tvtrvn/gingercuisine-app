@@ -274,3 +274,47 @@ test("new-order alarm still fires while dashboard search is active", async ({
     await anon.dispose();
   }
 });
+
+test("polling continues while the dashboard tab is hidden (background ring)", async ({
+  page,
+}) => {
+  // Owner request 2026-08-04: the new-order chime must work when staff have a
+  // different tab focused. The poll loop used to skip fetches whenever
+  // `document.hidden` was true; this spec pins the removal of that guard by
+  // spoofing a hidden tab and expecting a new order to still reach the board.
+  // (True browser timer throttling can't be reproduced here — the worker
+  // ticker that defeats it is unit-tested separately; what this catches is
+  // any future reintroduction of a visibility gate in the fetch path.)
+  const anon = await anonContext();
+  try {
+    test.skip(!(await orderingOpen(anon)), "ordering closed right now");
+
+    await page.goto("/dashboard");
+    await page.evaluate(() => {
+      Object.defineProperty(document, "hidden", {
+        configurable: true,
+        get: () => true,
+      });
+      Object.defineProperty(document, "visibilityState", {
+        configurable: true,
+        get: () => "hidden",
+      });
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+
+    const name = `E2E Hidden ${Date.now()}`;
+    const res = await anon.post("/api/order", {
+      headers: ORIGIN,
+      data: orderBody(name),
+    });
+    expect(res.status()).toBe(201);
+
+    // Poll interval is 10s; give it two cycles. The board must learn about
+    // the order WITHOUT any focus/visibility event restoring it.
+    await expect(
+      page.getByRole("status").filter({ hasText: name }),
+    ).toBeVisible({ timeout: 25_000 });
+  } finally {
+    await anon.dispose();
+  }
+});

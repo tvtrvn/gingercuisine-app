@@ -6,6 +6,7 @@ import { IconButton } from "@/components/ui/IconButton";
 import { ACTIVE_ORDER_STATUSES, Order, OrderStatus } from "@/lib/types";
 import { X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { startBackgroundTicker } from "./backgroundTicker";
 import { DashboardTopBar } from "./DashboardTopBar";
 import { NewOrderToast } from "./NewOrderToast";
 import { OrderCard } from "./OrderCard";
@@ -156,15 +157,18 @@ export function OrderBoard({
     // one extra mount render is the accepted cost of an immediate first sync.
     // eslint-disable-next-line react-hooks/set-state-in-effect
     void fetchOrders();
-    // Skip polling while the tab is hidden (backgrounded tablet) — the focus
-    // listener refetches the moment it's foregrounded again.
-    const id = setInterval(() => {
-      if (!document.hidden) void fetchOrders();
-    }, pollIntervalMs);
+    // Poll in hidden tabs too (owner request 2026-08-04): staff park the
+    // dashboard behind another tab and still need the new-order chime. The
+    // worker ticker keeps the full cadence where page timers would be
+    // throttled; the focus listener stays for an instant catch-up on return.
+    const stopTicker = startBackgroundTicker(
+      () => void fetchOrders(),
+      pollIntervalMs,
+    );
     const onFocus = () => fetchOrders();
     window.addEventListener("focus", onFocus);
     return () => {
-      clearInterval(id);
+      stopTicker();
       window.removeEventListener("focus", onFocus);
     };
   }, [fetchOrders, pollIntervalMs]);
