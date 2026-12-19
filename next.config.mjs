@@ -31,6 +31,10 @@ const dashboardHeaders = [
 const nextConfig = {
   reactStrictMode: true,
   poweredByHeader: false,
+  // Next 16.4+ appends a managed block to AGENTS.md whenever `next dev` is
+  // started by an AI coding agent. AGENTS.md is hand-kept here (twin of
+  // CLAUDE.md), so that auto-write is off. Delete this line to turn it on.
+  agentRules: false,
   experimental: {
     optimizePackageImports: ["zod", "resend", "motion"],
   },
