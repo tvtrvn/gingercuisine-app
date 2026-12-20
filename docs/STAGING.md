@@ -82,25 +82,48 @@ secrets, but the code guard stops them from opening the production database.
 1. Code in this change is validated, committed, and pushed as branch `staging` (owner's OK
    needed for the push). Its first build is EXPECTED TO FAIL: the guard sees the production
    database name on a Preview build. That failure is the guard working.
+   **DONE 2026-12-20:** commit `951b9b2` on `chore/staging-env`, pushed to GitHub as
+   `staging` (owner: "yes, commit and push staging"). Vercel built a Preview for it and
+   reported **failure**, as expected; production stayed on `3228278` and healthy. Vercel's
+   own build log was not read (browser not signed in). The same commit built locally as a
+   Preview fails with the guard's message when the database is named `gingercuisine` and
+   builds when it is named `gingercuisine_staging`.
 2. Owner signs in to Atlas and Upstash in Chrome.
 3. Atlas: **prepared by Claude on 12-19** — the Add New Database User form is filled
    (username `gc_staging`, description, `readWrite` on `gingercuisine_staging`, collection
    blank) and left open in a Chrome tab. **Owner** scrolls up in that form, clicks
    Autogenerate Secure Password, copies it, clicks Add User. If the tab has expired, the
    same four values re-create it in a minute.
+   **DONE 2026-12-20:** the form had expired, so Claude re-filled it (no password) and the
+   owner clicked Autogenerate, Copy and Add User. The users list shows `gc_staging`, SCRAM,
+   `readWrite@gingercuisine_staging`, next to the unchanged `tvtrvn`.
 4. **Owner** builds the staging database address: the production address with three changes —
    user `gc_staging`, the new password, database name `gingercuisine_staging` after the
-   last `/`.
+   last `/`. Template without the password (host and options read from `.env.local`,
+   nothing secret): `mongodb+srv://gc_staging:PASTE_PASSWORD_HERE@cluster0.fsa4mt2.mongodb.net/gingercuisine_staging?appName=Cluster0`
 5. Upstash: **no step.** Staging reuses the production Redis values it already inherits
    (rate-limit counters only). A separate staging Redis was NOT created: the account's plan
    reads "Pay as You Go" and a new database could be billable. Owner's call later.
 6. Vercel → Environment Variables → Add, Environments = Preview → branch `staging`:
    - Claude adds: `NEXT_PUBLIC_SITE_URL` = the staging address; `RESEND_API_KEY` =
      `disabled-on-staging` (a placeholder, so staging sends no email).
+     **DONE 2026-12-20** (owner's OK), both type Config, scope "Preview · staging" only.
+     Vercel marks `RESEND_API_KEY` "Needs Attention" because the name looks like a secret;
+     the value is the placeholder. Both redeploy toasts were dismissed.
+   - How the form behaves (seen 12-20): the Environments box starts on **Production**.
+     Open it → Preview Branches → tick `staging` → back → Environments → **untick
+     Production**. It must read just `staging` before Save. "Add new variable" puts
+     several keys in one form with one Environments choice.
    - **Owner** adds, as Secret: `DATABASE_URL` (from step 4), `DASHBOARD_PASSWORD` (a new
      one, not the real one), `DASHBOARD_SESSION_SECRET` (new random text, 32+ characters).
+     **DONE 2026-12-20:** Claude filled the three key names and the scope, the owner
+     entered the values and saved. All three show as Secret, "Preview · staging". The eight
+     "Production and Preview" entries are unchanged and no production deployment followed.
 7. Vercel → Domains: Claude adds `gingercuisine-staging.vercel.app`, assigned to branch
-   `staging`.
+   `staging`. **DONE 2026-12-20:** Preview, branch `staging`; it shows "No Deployment" and
+   answers 404 until the first good `staging` build. Vercel's own log for the failed first
+   build was read the same day: it stopped on the guard's message, as designed.
+   `STAGING_URL` is already in this worktree's `.env.local` (Claude, 12-20).
 8. Vercel → Deployment Protection → Protection Bypass for Automation: **owner** creates the
    secret and adds one line to `.env.local` on this Mac:
    `VERCEL_AUTOMATION_BYPASS_SECRET=<that secret>`, plus
