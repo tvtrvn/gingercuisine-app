@@ -1,3 +1,4 @@
+import { StagingMarker } from "@/components/StagingMarker";
 import { RESTAURANT_NAME, SITE_URL } from "@/lib/config";
 import type { Metadata } from "next";
 import { Geist_Mono, Inter } from "next/font/google";
@@ -28,6 +29,12 @@ export const metadata: Metadata = {
   },
 };
 
+// VERCEL_ENV is "preview" on the staging deployment. STAGING_MARKER_PREVIEW is
+// for local visual checks only.
+const showStagingMarker =
+  process.env.VERCEL_ENV === "preview" ||
+  process.env.STAGING_MARKER_PREVIEW === "1";
+
 export default function RootLayout({
   children,
 }: Readonly<{
@@ -41,6 +48,7 @@ export default function RootLayout({
     <html lang="en" className={`${inter.variable} ${geistMono.variable}`}>
       <body className="font-sans bg-neutral-50 text-neutral-900 antialiased">
         {children}
+        {showStagingMarker && <StagingMarker />}
       </body>
     </html>
   );

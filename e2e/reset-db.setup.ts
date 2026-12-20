@@ -1,5 +1,6 @@
 import { test as setup } from "@playwright/test";
 import { PrismaClient } from "@prisma/client";
+import { assertE2eDatabase } from "../lib/dbGuard";
 
 // Wipe the test-DB state that specs mutate, so leftovers from an interrupted
 // run can't poison assertions. (This exact failure happened: a stale
@@ -9,6 +10,8 @@ import { PrismaClient } from "@prisma/client";
 setup("reset test database", async () => {
   const url = process.env.TEST_DATABASE_URL;
   setup.skip(!url, "TEST_DATABASE_URL not set — nothing to reset");
+
+  assertE2eDatabase(url);
 
   const prisma = new PrismaClient({ datasourceUrl: url });
   try {

@@ -13,6 +13,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "e2e": "playwright test",
+    "e2e:staging": "playwright test -c playwright.staging.config.ts",
     "e2e:ui": "playwright test --ui",
     "e2e:report": "playwright show-report"
   },
