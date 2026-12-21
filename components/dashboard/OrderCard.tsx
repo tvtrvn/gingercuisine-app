@@ -114,10 +114,17 @@ export function OrderCard({
       )}
 
       <div className="rounded-xl border border-neutral-100 bg-neutral-50/90 px-3 py-2.5 text-sm text-neutral-800">
-        <p className="font-semibold text-neutral-900">
-          {totalItems} item{totalItems === 1 ? "" : "s"} ·{" "}
-          {formatCurrency(order.totals.total, CURRENCY)}
-        </p>
+        <div className="flex flex-wrap items-center gap-2">
+          <p className="font-semibold text-neutral-900">
+            {totalItems} item{totalItems === 1 ? "" : "s"} ·{" "}
+            {formatCurrency(order.totals.total, CURRENCY)}
+          </p>
+          {order.totals.discount > 0 && (
+            <Badge tone="brand" className="text-[10px]">
+              PROMO
+            </Badge>
+          )}
+        </div>
         <ul className="mt-1.5 space-y-0.5 text-xs text-neutral-700">
           {order.items.slice(0, 3).map((item) => (
             <li key={item.id} className="truncate">

@@ -9,6 +9,13 @@ import {
   PRICES_NOTICE,
 } from "@/lib/config";
 import { particleBurst } from "@/lib/particleBurst";
+import { computeCartTotals } from "@/lib/pricing";
+import {
+  interpretOrderPromoRejection,
+  PROMO_COPY,
+  promoChangedAtSubmitMessage,
+  promoRejectedAtSubmitMessage,
+} from "@/lib/promoCart";
 import { rememberOrder } from "@/lib/recentOrders";
 import { orderRequestSchema } from "@/lib/validation";
 import type { CountryCode } from "libphonenumber-js";
@@ -64,6 +71,28 @@ export function nextPhoneDigits(
   return nextDigits;
 }
 
+/**
+ * The visible promo input holding text nobody applied, or null.
+ *
+ * Read from the DOM rather than lifted into the cart context on purpose: the
+ * draft is transient text that belongs to the field, the guard needs the very
+ * same element to focus, and on a small screen the order page mounts TWO
+ * `CartSummary`s (the checkout sheet and the `hidden lg:block` column) — so the
+ * question is not "what was typed" but "what is the customer looking at".
+ * `getClientRects()` answers exactly that, and unlike `offsetParent` it is not
+ * confused by the sheet's fixed-position ancestor.
+ */
+function unappliedPromoInput(): HTMLInputElement | null {
+  const inputs = Array.from(
+    document.querySelectorAll<HTMLInputElement>("[data-promo-input]"),
+  );
+  return (
+    inputs.find(
+      (input) => input.getClientRects().length > 0 && input.value.trim() !== "",
+    ) ?? null
+  );
+}
+
 interface PickupFormProps {
   onOrderCreated?: (orderId: string) => void;
   /**
@@ -79,7 +108,15 @@ export function PickupForm({
   onOrderCreated,
   availability,
 }: PickupFormProps) {
-  const { items, clearCart } = useCart();
+  const {
+    items,
+    clearCart,
+    taxRate,
+    appliedPromo,
+    promoIneligibleShortBy,
+    removePromo,
+    updatePromoPercent,
+  } = useCart();
   const isAcceptingOrders = availability ? availability.accepting : true;
   const closedMessage =
     availability && !availability.accepting
@@ -111,6 +148,11 @@ export function PickupForm({
 
   async function handleSubmit(event: FormEvent) {
     event.preventDefault();
+    // The submit button is already disabled while `isSubmitting` (Button
+    // disables on `loading`), but a held Enter key can re-fire the form's
+    // submit event before that render commits — and a second POST behind a
+    // single-use code turns into a confusing 400 for an order that worked.
+    if (isSubmitting) return;
     setFormError(null);
     setFieldErrors({});
 
@@ -118,6 +160,16 @@ export function PickupForm({
       setFormError(
         closedMessage ?? "We're not accepting online orders right now.",
       );
+      return;
+    }
+
+    // A code sitting typed-but-unapplied is the customer believing they have a
+    // discount. Placing the order would charge them full price without ever
+    // saying so, so stop and put the cursor back where the work is unfinished.
+    const unapplied = unappliedPromoInput();
+    if (unapplied) {
+      setFormError(PROMO_COPY.typedNotApplied);
+      unapplied.focus();
       return;
     }
 
@@ -130,6 +182,21 @@ export function PickupForm({
       selectedFlavorId: item.selectedFlavor?.id,
     }));
 
+    /**
+     * BOTH or NEITHER — `orderRequestSchema` rejects half a promo outright.
+     *
+     * An applied code that is locally INELIGIBLE (the cart fell under its
+     * minimum) sends NEITHER, and that is the honest choice: the summary has
+     * already dropped the discount row, replaced it with the "add $X.XX more"
+     * hint, and shown the undiscounted total. The customer is being charged
+     * exactly the number in front of them. Sending the code instead would earn
+     * a `PROMO_INVALID` and dead-end an order that has nothing wrong with it.
+     */
+    const submittedPromoCode =
+      appliedPromo !== null && promoIneligibleShortBy === null
+        ? appliedPromo.code
+        : null;
+
     const payload = {
       items: selections,
       pickupDetails: {
@@ -139,6 +206,12 @@ export function PickupForm({
         pickupTimeOption,
         pickupTime: pickupTimeOption === "later" ? pickupTime : undefined,
       },
+      ...(submittedPromoCode !== null && appliedPromo !== null
+        ? {
+            promoCode: submittedPromoCode,
+            promoPercent: appliedPromo.percent,
+          }
+        : {}),
     };
 
     const parsed = orderRequestSchema.safeParse(payload);
@@ -172,16 +245,52 @@ export function PickupForm({
         body: JSON.stringify(parsed.data),
       });
       if (!res.ok) {
+        let body: unknown = null;
+        try {
+          body = await res.json();
+        } catch {
+          // ignore unparseable body
+        }
+
+        // A promo rejection is never a dead end and never touches the cart.
+        // Only looked for when we actually sent a promo — the route can only
+        // answer PROMO_INVALID / PROMO_CHANGED to a request that carried one.
+        if (submittedPromoCode !== null) {
+          const rejection = interpretOrderPromoRejection(res.status, body);
+          if (rejection !== null) {
+            if (rejection.kind === "invalid") {
+              removePromo();
+              setFormError(
+                promoRejectedAtSubmitMessage(
+                  computeCartTotals(items, taxRate).total,
+                ),
+              );
+            } else {
+              // The owner edited the code while this cart was open.
+              // Re-present at the server's numbers — percent AND the row's
+              // current minimum, so the local gate tracks truth, not the
+              // cache from apply time.
+              updatePromoPercent(rejection.percent, rejection.minSubtotal);
+              setFormError(
+                promoChangedAtSubmitMessage(
+                  submittedPromoCode,
+                  rejection.percent,
+                  computeCartTotals(items, taxRate, rejection.percent).total,
+                ),
+              );
+            }
+            return;
+          }
+        }
+
         // Surface the server's own message whenever it sends one: 503 hours/
         // pause explanations, 400 pricing errors ("X is sold out."), and 429
         // rate-limit text. A generic fallback hides exactly the information
         // the customer needs to fix their order.
         let serverMessage: string | null = null;
-        try {
-          const data = (await res.json()) as { error?: unknown };
-          if (typeof data?.error === "string") serverMessage = data.error;
-        } catch {
-          // ignore unparseable body
+        if (body !== null && typeof body === "object") {
+          const error = (body as { error?: unknown }).error;
+          if (typeof error === "string") serverMessage = error;
         }
         if (!serverMessage && res.status === 400) {
           serverMessage =

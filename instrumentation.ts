@@ -47,7 +47,7 @@ export async function register() {
 
   if (!process.env.RESEND_API_KEY) {
     console.warn(
-      "[instrumentation] RESEND_API_KEY is not set. Order emails to staff " +
+      "[instrumentation] RESEND_API_KEY is not set. Contact-form emails " +
         "will be silently skipped.",
     );
   }

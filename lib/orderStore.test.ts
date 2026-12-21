@@ -3,13 +3,19 @@ import { Prisma } from "@prisma/client";
 
 vi.mock("./prisma", () => ({
   prisma: {
-    order: { update: vi.fn(), updateMany: vi.fn(), findUnique: vi.fn() },
+    order: {
+      create: vi.fn(),
+      update: vi.fn(),
+      updateMany: vi.fn(),
+      findUnique: vi.fn(),
+    },
   },
 }));
 
 import { prisma } from "./prisma";
-import { updateOrder, OrderStatusConflictError } from "./orderStore";
+import { createOrder, updateOrder, OrderStatusConflictError } from "./orderStore";
 
+const createMock = vi.mocked(prisma.order.create);
 const updateMock = vi.mocked(prisma.order.update);
 const updateManyMock = vi.mocked(prisma.order.updateMany);
 const findUniqueMock = vi.mocked(prisma.order.findUnique);
@@ -31,6 +37,11 @@ function orderRecord(overrides: Record<string, unknown> = {}) {
     subtotal: 10,
     tax: 1.3,
     total: 11.3,
+    // Optional promo columns. Prisma-on-Mongo surfaces them as null on the
+    // pre-promo documents that make up every order placed so far.
+    promoCode: null,
+    promoPercent: null,
+    discount: null,
     staffNote: null,
     viewToken: "ab".repeat(16),
     acknowledgedAt: new Date("2026-07-11T01:00:00Z"),
@@ -42,6 +53,63 @@ function orderRecord(overrides: Record<string, unknown> = {}) {
     ...overrides,
   };
 }
+
+describe("createOrder promo snapshot", () => {
+  const baseInput = {
+    orderCode: "ABC234",
+    items: [],
+    pickupDetails: {
+      name: "Thi",
+      phone: "+14161234567",
+      pickupTimeOption: "asap" as const,
+    },
+    subtotal: 18.95,
+    tax: 2.22,
+    total: 19.27,
+    discount: 1.9,
+  };
+
+  beforeEach(() => {
+    createMock.mockReset();
+  });
+
+  function dataOf() {
+    return createMock.mock.calls[0][0]?.data as Record<string, unknown>;
+  }
+
+  it("writes the discount and the promo snapshot the route resolved", async () => {
+    createMock.mockResolvedValueOnce(
+      orderRecord({
+        subtotal: 18.95,
+        tax: 2.22,
+        total: 19.27,
+        discount: 1.9,
+        promoCode: "AUGUST2026",
+        promoPercent: 10,
+      }),
+    );
+    await createOrder({
+      ...baseInput,
+      promoCode: "AUGUST2026",
+      promoPercent: 10,
+    });
+    const data = dataOf();
+    expect(data.discount).toBe(1.9);
+    expect(data.promoCode).toBe("AUGUST2026");
+    expect(data.promoPercent).toBe(10);
+  });
+
+  it("writes explicit nulls — never undefined — when no promo was used", async () => {
+    // `field: undefined` writes no key at all on Mongo, which is a different
+    // document shape than the promo columns every other write produces.
+    createMock.mockResolvedValueOnce(orderRecord({ discount: 0 }));
+    await createOrder({ ...baseInput, discount: 0 });
+    const data = dataOf();
+    expect(data.discount).toBe(0);
+    expect(data.promoCode).toBeNull();
+    expect(data.promoPercent).toBeNull();
+  });
+});
 
 describe("updateOrder error mapping", () => {
   beforeEach(() => {
@@ -162,5 +230,51 @@ describe("dbToOrder resilience", () => {
     );
     const result = await updateOrder("ABC234", { staffNote: "x" });
     expect(result?.items).toEqual([]);
+  });
+
+  it("synthesizes discount 0 for a record with no discount", async () => {
+    // Every order placed before promo codes existed is missing the field, and
+    // Prisma-on-Mongo hands it back as null rather than backfilling it. It has
+    // to surface as 0 so each money surface can reconcile
+    // subtotal - discount + tax = total.
+    updateMock.mockResolvedValueOnce(orderRecord({ discount: null }));
+    const result = await updateOrder("ABC234", { staffNote: "x" });
+    expect(result?.totals).toEqual({
+      subtotal: 10,
+      discount: 0,
+      tax: 1.3,
+      total: 11.3,
+    });
+  });
+
+  it("maps the stored promo snapshot onto the order", async () => {
+    updateMock.mockResolvedValueOnce(
+      orderRecord({
+        subtotal: 18.95,
+        tax: 2.22,
+        total: 19.27,
+        discount: 1.9,
+        promoCode: "AUGUST2026",
+        promoPercent: 10,
+      }),
+    );
+    const result = await updateOrder("ABC234", { staffNote: "x" });
+    expect(result?.promoCode).toBe("AUGUST2026");
+    expect(result?.promoPercent).toBe(10);
+    expect(result?.totals).toEqual({
+      subtotal: 18.95,
+      discount: 1.9,
+      tax: 2.22,
+      total: 19.27,
+    });
+  });
+
+  it("synthesizes undefined promo fields for a legacy record", async () => {
+    updateMock.mockResolvedValueOnce(
+      orderRecord({ promoCode: null, promoPercent: null }),
+    );
+    const result = await updateOrder("ABC234", { staffNote: "x" });
+    expect(result?.promoCode).toBeUndefined();
+    expect(result?.promoPercent).toBeUndefined();
   });
 });

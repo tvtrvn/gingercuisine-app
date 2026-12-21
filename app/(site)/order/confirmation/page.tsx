@@ -239,6 +239,18 @@ export default async function ConfirmationPage({
                     {formatCurrency(order.totals.subtotal, CURRENCY)}
                   </span>
                 </div>
+                {order.totals.discount > 0 && (
+                  <div className="flex justify-between text-neutral-700">
+                    <span>
+                      {order.promoCode && order.promoPercent
+                        ? `Discount (${order.promoCode} −${order.promoPercent}%)`
+                        : "Discount"}
+                    </span>
+                    <span className="tabular-nums font-medium">
+                      −{formatCurrency(order.totals.discount, CURRENCY)}
+                    </span>
+                  </div>
+                )}
                 <div className="flex justify-between text-neutral-700">
                   <span>Tax</span>
                   <span className="tabular-nums font-medium">

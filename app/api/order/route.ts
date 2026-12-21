@@ -1,9 +1,17 @@
-import { sendOrderEmail } from "@/lib/email";
+import { randomUUID } from "node:crypto";
 import { generateOrderCode } from "@/lib/orderCode";
 import { getOrderingAvailability } from "@/lib/orderingStatus";
 import { getMenuItems } from "@/lib/menuStore";
 import { createOrder } from "@/lib/orderStore";
 import { PricingError, priceCart } from "@/lib/pricing";
+import { isPromoRedeemable, normalizePromoCode } from "@/lib/promo";
+import {
+  claimSingleUse,
+  findPromoByCode,
+  recordSeasonalRedemption,
+  releaseSingleUseByClaimToken,
+  stampRedeemedOrderCode,
+} from "@/lib/promoStore";
 import {
   getClientIp,
   orderRateLimit,
@@ -11,10 +19,28 @@ import {
 } from "@/lib/rateLimit";
 import { isSameOrigin } from "@/lib/requireSameOrigin";
 import { orderRequestSchema } from "@/lib/validation";
-import { Prisma } from "@prisma/client";
+import { Prisma, type PromoCode } from "@prisma/client";
 import { NextRequest, NextResponse } from "next/server";
 
 export const runtime = "nodejs";
+
+const SINGLE_USE = "single_use";
+
+/**
+ * Every promo rejection tells the customer the same thing, whatever the real
+ * reason was. `/api/order/promo-check` answers identically, so neither
+ * endpoint can be used as an oracle for which codes exist or how one died —
+ * the reason is logged server-side instead.
+ */
+function promoUnavailable(): NextResponse {
+  return NextResponse.json(
+    {
+      error: "PROMO_INVALID",
+      message: "That promo code is no longer available.",
+    },
+    { status: 400 },
+  );
+}
 
 export async function POST(req: NextRequest) {
   if (!isSameOrigin(req)) {
@@ -64,6 +90,14 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "Invalid request body." }, { status: 400 });
   }
 
+  // Set only once a single-use code has actually been burned, and cleared by
+  // nothing — the `finally` below is the one place that releases it.
+  let claimToken: string | null = null;
+  // The code the claim burned, for the release-FAILED log line: the token is
+  // a server-only secret (it can un-burn the row) and never belongs in a log.
+  let claimedCode: string | null = null;
+  let orderPlaced = false;
+
   try {
     const parsed = orderRequestSchema.safeParse(json);
     if (!parsed.success) {
@@ -73,16 +107,89 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const { items: selections, pickupDetails } = parsed.data;
+    const { items: selections, pickupDetails, promoCode, promoPercent } =
+      parsed.data;
+
+    // A request carrying no promo code reads the PromoCode collection ZERO
+    // times and behaves exactly as it did before promo codes existed (plan
+    // §"Standing constraints"): every promo step below hangs off `applied`.
+    let applied: { code: string; promo: PromoCode } | null = null;
+    if (promoCode !== undefined) {
+      const canonical = normalizePromoCode(promoCode);
+      if (canonical === null) {
+        // The raw input never reaches the log — it is unsanitized text.
+        console.warn("[promo] reject code=<malformed> reason=malformed");
+        return promoUnavailable();
+      }
+
+      const promo = await findPromoByCode(canonical);
+      if (!promo) {
+        console.warn(`[promo] reject code=${canonical} reason=unknown_code`);
+        return promoUnavailable();
+      }
+
+      applied = { code: canonical, promo };
+    }
 
     let priced;
     try {
-      priced = priceCart(selections, await getMenuItems());
+      priced = priceCart(
+        selections,
+        await getMenuItems(),
+        applied?.promo.percent,
+      );
     } catch (err) {
       if (err instanceof PricingError) {
         return NextResponse.json({ error: err.message }, { status: 400 });
       }
       throw err;
+    }
+
+    const now = new Date();
+    if (applied) {
+      // Judged against the subtotal the SERVER just derived (pre-discount by
+      // construction), never a number the client sent.
+      const redeemable = isPromoRedeemable(applied.promo, now, priced.subtotal);
+      if (!redeemable.ok) {
+        console.warn(
+          `[promo] reject code=${applied.code} reason=${redeemable.reason}`,
+        );
+        return promoUnavailable();
+      }
+
+      // The owner edited the code after this cart displayed it. The client
+      // re-presents the corrected total and the customer submits again — we
+      // never silently charge a total they did not see. Checked only AFTER
+      // the redeemability gate: on a dead code PROMO_CHANGED would be both
+      // an existence-and-percent oracle and a re-present → reject dead end
+      // (S3 validator finding). PROMO_CHANGED is for LIVE codes only.
+      if (applied.promo.percent !== promoPercent) {
+        return NextResponse.json(
+          {
+            error: "PROMO_CHANGED",
+            percent: applied.promo.percent,
+            // The client caches minSubtotal for its local gate; sending the
+            // current value with the new percent keeps that cache truthful
+            // (S7 validator: a stale minimum silently withheld a discount).
+            minSubtotal: applied.promo.minSubtotal,
+          },
+          { status: 400 },
+        );
+      }
+
+      if (applied.promo.kind === SINGLE_USE) {
+        // Burned ONCE, before the retry loop: the orderCode does not exist
+        // yet (the loop mints it), so the claim is keyed on a random nonce and
+        // the order is stamped onto the row afterwards.
+        const token = randomUUID();
+        const claim = await claimSingleUse(applied.code, token, now);
+        if (claim === "lost") {
+          console.warn(`[promo] claim-lost code=${applied.code}`);
+          return promoUnavailable();
+        }
+        claimToken = token;
+        claimedCode = applied.code;
+      }
     }
 
     let order: Awaited<ReturnType<typeof createOrder>> | undefined;
@@ -98,6 +205,9 @@ export async function POST(req: NextRequest) {
           subtotal: priced.subtotal,
           tax: priced.tax,
           total: priced.total,
+          discount: priced.discount,
+          promoCode: applied?.code,
+          promoPercent: applied?.promo.percent,
         });
         break;
       } catch (err) {
@@ -120,9 +230,22 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    sendOrderEmail(order).catch((err) =>
-      console.error("[/api/order] email failed:", err),
-    );
+    orderPlaced = true;
+
+    // Fire-and-forget, post-create: the order exists and the 201 goes out
+    // whatever these do. A single-use row is linked to the order it paid for
+    // (the staff-cancel release keys on that link); a seasonal row just counts.
+    if (applied) {
+      if (claimToken) {
+        stampRedeemedOrderCode(claimToken, order.id).catch((err) =>
+          console.error("[promo] stamp failed:", err),
+        );
+      } else {
+        recordSeasonalRedemption(applied.code, now).catch((err) =>
+          console.error("[promo] seasonal count failed:", err),
+        );
+      }
+    }
 
     return NextResponse.json(
       {
@@ -140,5 +263,19 @@ export async function POST(req: NextRequest) {
       { error: "Something went wrong while creating the order." },
       { status: 500 },
     );
+  } finally {
+    // The ONLY release site. Every exit above — the 503 collision branch, the
+    // 500 catch, and any branch a later change adds — passes through here, so
+    // a burned code can never survive an order that was not placed.
+    if (claimToken && !orderPlaced) {
+      try {
+        await releaseSingleUseByClaimToken(claimToken);
+      } catch (releaseError) {
+        console.error(
+          `[promo] release-FAILED code=${claimedCode} — the code stays burned until staff release it:`,
+          releaseError,
+        );
+      }
+    }
   }
 }

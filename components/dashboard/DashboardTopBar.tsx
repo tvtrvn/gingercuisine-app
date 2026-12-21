@@ -3,7 +3,14 @@
 import { Button } from "@/components/ui/Button";
 import { IconButton } from "@/components/ui/IconButton";
 import { cn } from "@/lib/utils";
-import { LogOut, RefreshCw, UtensilsCrossed, Volume2, VolumeX } from "lucide-react";
+import {
+  LogOut,
+  RefreshCw,
+  TicketPercent,
+  UtensilsCrossed,
+  Volume2,
+  VolumeX,
+} from "lucide-react";
 import Link from "next/link";
 import { PauseOrdersControl } from "./PauseOrdersControl";
 
@@ -95,6 +102,14 @@ export function DashboardTopBar({
                 <span className="inline-flex items-center gap-1.5">
                   <UtensilsCrossed className="h-3.5 w-3.5" aria-hidden />
                   Menu
+                </span>
+              </Link>
+            </Button>
+            <Button asChild variant="outline" size="sm">
+              <Link href="/dashboard/promos">
+                <span className="inline-flex items-center gap-1.5">
+                  <TicketPercent className="h-3.5 w-3.5" aria-hidden />
+                  Promos
                 </span>
               </Link>
             </Button>

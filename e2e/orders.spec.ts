@@ -54,6 +54,31 @@ test.describe("session gating & request hygiene", () => {
         (await anon.get("/api/dashboard/orders/search?q=ab")).status(),
       ).toBe(401);
       expect((await anon.get("/api/dashboard/menu")).status()).toBe(401);
+      expect((await anon.get("/api/dashboard/promos")).status()).toBe(401);
+      expect(
+        (
+          await anon.post("/api/dashboard/promos", {
+            headers: ORIGIN,
+            data: { mode: "generate", percent: 10 },
+          })
+        ).status(),
+      ).toBe(401);
+      expect(
+        (
+          await anon.patch("/api/dashboard/promos", {
+            headers: ORIGIN,
+            data: { action: "toggle", id: "0".repeat(24), active: false },
+          })
+        ).status(),
+      ).toBe(401);
+      expect(
+        (
+          await anon.delete("/api/dashboard/promos", {
+            headers: ORIGIN,
+            data: { id: "0".repeat(24) },
+          })
+        ).status(),
+      ).toBe(401);
       expect(
         (
           await anon.post("/api/dashboard/orders/pause", {

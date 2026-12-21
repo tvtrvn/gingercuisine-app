@@ -28,6 +28,11 @@ type OrderRecord = {
   subtotal: number;
   tax: number;
   total: number;
+  // Optional in the schema: orders placed before promo codes existed have no
+  // such field, and Prisma-on-Mongo does not backfill.
+  discount: number | null;
+  promoCode: string | null;
+  promoPercent: number | null;
   pickupName: string;
   pickupPhone: string;
   pickupEmail: string | null;
@@ -86,8 +91,11 @@ function dbToOrder(record: OrderRecord): Order {
       pickupTime: record.pickupTime ?? undefined,
     },
     items: parseItems(record.orderCode, record.itemsJson),
+    promoCode: record.promoCode ?? undefined,
+    promoPercent: record.promoPercent ?? undefined,
     totals: {
       subtotal: record.subtotal,
+      discount: record.discount ?? 0,
       tax: record.tax,
       total: record.total,
     },
@@ -101,6 +109,11 @@ export interface CreateOrderInput {
   subtotal: number;
   tax: number;
   total: number;
+  /** 0 when no promo — the money surfaces reconcile on it either way. */
+  discount: number;
+  /** Canonical form, and the percent that was actually charged. Both or neither. */
+  promoCode?: string;
+  promoPercent?: number;
 }
 
 export async function createOrder(input: CreateOrderInput): Promise<Order> {
@@ -117,6 +130,9 @@ export async function createOrder(input: CreateOrderInput): Promise<Order> {
       subtotal: input.subtotal,
       tax: input.tax,
       total: input.total,
+      discount: input.discount,
+      promoCode: input.promoCode ?? null,
+      promoPercent: input.promoPercent ?? null,
       pickupName: input.pickupDetails.name,
       pickupPhone: input.pickupDetails.phone,
       pickupEmail: input.pickupDetails.email ?? null,

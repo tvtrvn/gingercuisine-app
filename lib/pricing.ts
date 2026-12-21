@@ -14,16 +14,31 @@ export class PricingError extends Error {
   }
 }
 
+// Value in whole cents, with binary float noise collapsed. Both money rounders
+// go through this so they can never disagree: without it `Math.ceil` over-rounds
+// a value that is already a whole cent (30 * 0.13 -> 390.00000000000006 -> 3.91)
+// and `Math.round` loses a half cent that should round up (1.005 -> 100.4999… -> 1.00).
+function cents(n: number): number {
+  return Number((n * 100).toFixed(6));
+}
+
 function round2(n: number): number {
-  return Math.round(n * 100) / 100;
+  return Math.round(cents(n)) / 100;
 }
 
 // Round up to the next whole cent. Used for tax so a fractional cent
-// (e.g. 18.95 * 0.13 = 2.4635) never rounds *down* and leaves the total short.
-// The toFixed(6) collapses binary float noise (10 * 0.13 -> 1.3000000000000003)
-// before ceiling so we don't over-round a value that is already a whole cent.
-function ceil2(n: number): number {
-  return Math.ceil(Number((n * 100).toFixed(6))) / 100;
+// (e.g. 18.95 * 0.13 = 2.4635) never rounds *down* and leaves the total short,
+// and for the promo discount so a fractional cent always favours the customer
+// (owner ruling: 15% of $8.15 = $1.23, not $1.22).
+//
+// Exported for `lib/promoCart.ts`, which needs the SAME rounder for the
+// "add $X.XX more to use this code" shortfall: a plain subtraction inherits the
+// float noise this collapse exists to kill (25 − 18.95 = 6.050000000000001),
+// and rounding a shortfall DOWN would quote a top-up that still misses the
+// minimum. Adding the keyword changes no behaviour — every existing caller is
+// inside this module.
+export function ceil2(n: number): number {
+  return Math.ceil(cents(n)) / 100;
 }
 
 /**
@@ -62,20 +77,35 @@ export function computeUnitPrice(
 }
 
 /**
- * Compute subtotal / tax / total from a list of already-priced cart lines.
- * Pure function — does not look up menu data. Caller is responsible for
+ * Compute subtotal / discount / tax / total from a list of already-priced cart
+ * lines. Pure function — does not look up menu data. Caller is responsible for
  * having computed `unitPrice` via `computeUnitPrice` first.
+ *
+ * The discount is applied BEFORE tax, so HST is charged on the reduced base
+ * (owner ruling). `discount` is always present — 0 when there is no promo — so
+ * every money surface can reconcile subtotal − discount + tax = total.
  */
 export function computeCartTotals(
   items: ReadonlyArray<{ unitPrice: number; quantity: number }>,
   taxRate: number,
+  discountPercent?: number,
 ): OrderTotals {
   const subtotal = round2(
     items.reduce((sum, i) => sum + i.unitPrice * i.quantity, 0),
   );
-  const tax = ceil2(subtotal * taxRate);
-  const total = round2(subtotal + tax);
-  return { subtotal, tax, total };
+  // Clamped here as well as at the dashboard write boundary: the percent comes
+  // from an owner-editable row and travels through the client, so this is the
+  // last gate before it touches money. Truncated toward zero so a malformed
+  // fractional percent can never grant more than the integer it claims, and
+  // any non-finite value (NaN/±Infinity — zod .number() admits NaN) means no
+  // discount rather than NaN money or an accidental 100%.
+  const safePercent = Number.isFinite(discountPercent) ? discountPercent! : 0;
+  const percent = Math.min(100, Math.max(0, Math.trunc(safePercent)));
+  const discount = ceil2((subtotal * percent) / 100);
+  const discountedSubtotal = round2(subtotal - discount);
+  const tax = ceil2(discountedSubtotal * taxRate);
+  const total = round2(discountedSubtotal + tax);
+  return { subtotal, discount, tax, total };
 }
 
 /**
@@ -98,7 +128,10 @@ export type PricedCartItem = CartItem;
 
 export interface PricedOrder {
   items: PricedCartItem[];
+  /** PRE-discount sum of the lines — what `minSubtotal` is checked against. */
   subtotal: number;
+  /** Always present; 0 when no promo applies. */
+  discount: number;
   tax: number;
   total: number;
 }
@@ -110,10 +143,14 @@ export interface PricedOrder {
  * Throws `PricingError` if any referenced menu item / size / addon / flavor
  * doesn't exist, or is sold out / unavailable for the chosen item. This is the
  * authoritative sold-out gate: the client UI hiding is cosmetic.
+ *
+ * `discountPercent` goes straight to `computeCartTotals` — this function does
+ * no promo math of its own, and the returned `subtotal` stays PRE-discount.
  */
 export function priceCart(
   selections: CartSelectionInput[],
   menu: MenuItem[],
+  discountPercent?: number,
 ): PricedOrder {
   if (selections.length === 0) {
     throw new PricingError("Cart is empty.");
@@ -208,5 +245,5 @@ export function priceCart(
     return priced;
   });
 
-  return { items, ...computeCartTotals(items, TAX_RATE) };
+  return { items, ...computeCartTotals(items, TAX_RATE, discountPercent) };
 }

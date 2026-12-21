@@ -95,6 +95,8 @@ export type OrderSource = "website";
 
 export interface OrderTotals {
   subtotal: number;
+  /** Promo discount applied before tax. Always present; 0 when no promo. */
+  discount: number;
   tax: number;
   total: number;
 }
@@ -119,6 +121,14 @@ export interface Order {
   readyAt?: string;
   completedAt?: string;
   cancelledAt?: string;
+
+  /**
+   * Promo snapshot, in canonical form. Absent on every order placed before
+   * promo codes existed and on every order placed without one. Never
+   * re-priced by a later promo lifecycle event — `totals` is immutable.
+   */
+  promoCode?: string;
+  promoPercent?: number;
 
   totals: OrderTotals;
 }

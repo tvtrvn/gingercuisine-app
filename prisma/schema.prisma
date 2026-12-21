@@ -35,6 +35,13 @@ model Order {
   tax               Float
   total             Float
 
+  // Promo snapshot (optional: pre-promo documents lack these fields, and
+  // Prisma-on-Mongo does NOT backfill — a required field here breaks reads
+  // of every legacy order. Normalized at the store boundary in dbToOrder.)
+  promoCode         String?
+  promoPercent      Int?
+  discount          Float?
+
   // Optional staff note / internal comments
   staffNote         String?
 
@@ -74,4 +81,36 @@ model RestaurantSetting {
   key       String   @unique
   value     String
   updatedAt DateTime @updatedAt
+}
+
+// Promo codes (seasonal + single-use). Codes are stored in canonical form:
+// uppercase, stripped of spaces/dashes. The @unique index only exists after
+// a manual `prisma db push` (build runs `prisma generate` only) — pushing it
+// is a named deploy step in docs/PROMO_PLAN-2026-08-18.md.
+model PromoCode {
+  id                  String    @id @default(auto()) @map("_id") @db.ObjectId
+  code                String    @unique
+  label               String?
+  percent             Int       // 1..100; clamped again at compute time
+  kind                String    // "seasonal" | "single_use"
+  active              Boolean   @default(true)
+  minSubtotal         Float?    // pre-discount subtotal threshold
+  startsAt            DateTime? // UTC instant, converted at dashboard write boundary
+  expiresAt           DateTime? // UTC instant = Toronto end-of-day, converted at write
+
+  // single_use claim state. The claim writes redeemedAt + claimToken
+  // atomically via ONE native update command ($runCommandRaw — Prisma's
+  // query builder compiles conditional updates into a read-then-write split;
+  // see lib/promoStore.ts claimSingleUse). redeemedByOrderCode is stamped
+  // AFTER createOrder succeeds — the orderCode does not exist at claim time.
+  redeemedAt          DateTime?
+  claimToken          String?
+  redeemedByOrderCode String?
+
+  // Stats (gross, never decremented — "times used").
+  timesRedeemed       Int       @default(0)
+  lastRedeemedAt      DateTime?
+
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
 }

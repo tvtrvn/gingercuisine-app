@@ -210,6 +210,13 @@ export const dashboardSearchRateLimit = makeInMemoryLimiter(30, 60_000);
 // must not consume the Upstash quota the way the old dashboard poll did.
 export const availabilityRateLimit = makeInMemoryLimiter(60, 60_000);
 
+// Public promo-code preview (`POST /api/order/promo-check`). Per-IP in-memory
+// (no Redis), same posture as the availability poll above: an unauthenticated
+// endpoint must not spend the Upstash quota. The cap is what makes walking the
+// code space expensive — a real customer checks a code once or twice, so 15/min
+// is generous for them and useless for a scanner.
+export const promoCheckRateLimit = makeInMemoryLimiter(15, 60_000);
+
 /** Customer order-status polling — token-gated lightweight GET. */
 export const orderStatusRateLimit = makeLimiter((redis) =>
   new Ratelimit({

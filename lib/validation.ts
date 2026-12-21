@@ -113,13 +113,41 @@ export const pickupDetailsSchema = z.object({
   }
 });
 
-export const orderRequestSchema = z.object({
-  items: z
-    .array(cartSelectionSchema)
-    .min(1, "Cart cannot be empty")
-    .max(MAX_CART_LINES, `Cart cannot exceed ${MAX_CART_LINES} lines.`),
-  pickupDetails: pickupDetailsSchema,
-});
+// Long enough for a formatted generated code (`GC-XXXX-XXXX`) plus slack;
+// the canonical form is capped at PROMO_CODE_MAX_LENGTH by normalizePromoCode.
+// Raw pre-normalization cap, shared with the promo-check route. The canonical
+// (post-normalization) cap lives in normalizePromoCode (≤24).
+export const MAX_PROMO_CODE_LEN = 32;
+
+export const orderRequestSchema = z
+  .object({
+    items: z
+      .array(cartSelectionSchema)
+      .min(1, "Cart cannot be empty")
+      .max(MAX_CART_LINES, `Cart cannot exceed ${MAX_CART_LINES} lines.`),
+    pickupDetails: pickupDetailsSchema,
+    // The promo the customer applied, plus the percent their cart displayed.
+    // The server re-reads the code and rejects a mismatched echo rather than
+    // charging a total the customer never saw.
+    promoCode: z.string().trim().max(MAX_PROMO_CODE_LEN).optional(),
+    // zod 4's `z.number()` already rejects NaN and ±Infinity, so no `.finite()`
+    // is needed to keep a non-finite percent out of the money math. 1..100 is
+    // the plan's percent range (ruling #1): no stored code can be 0%, so a 0
+    // echo can only ever be a mismatch — reject it at the schema.
+    promoPercent: z.number().int().min(1).max(100).optional(),
+  })
+  .superRefine((value, ctx) => {
+    // Half a promo is not a promo: without the echo there is nothing to
+    // compare the stored percent against, and a percent with no code has no
+    // row to authorize it.
+    if ((value.promoCode === undefined) !== (value.promoPercent === undefined)) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["promoCode"],
+        message: "A promo code and its percent must be sent together.",
+      });
+    }
+  });
 
 export const contactFormSchema = z.object({
   name: z.string().trim().min(1, "Name is required").max(80),
