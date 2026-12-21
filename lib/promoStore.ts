@@ -37,6 +37,44 @@ function isUniqueViolation(error: unknown): boolean {
   );
 }
 
+// True once THIS server instance has seen the unique index on `code`. Only
+// success is remembered: a missing index is looked for again on every create,
+// so running `prisma db push` heals a live instance without a redeploy.
+let codeIndexSeen = false;
+
+/**
+ * Refuse to create a code unless the database enforces one row per code.
+ *
+ * The index only exists after a manual `prisma db push` (the build never
+ * creates it). Without it the P2002 guards below never fire: a double create
+ * makes two rows for one code, and switching one of them off no longer
+ * switches the code off. Both create paths call this first, so a duplicate
+ * can never be born; a read-only `listIndexes`, so it cannot fight `db push`.
+ * A missing collection makes the command itself throw — also a refusal.
+ */
+export async function assertCodeIndex(): Promise<void> {
+  if (codeIndexSeen) return;
+  const reply = (await prisma.$runCommandRaw({
+    listIndexes: "PromoCode",
+  })) as {
+    cursor?: {
+      firstBatch?: Array<{ key?: Record<string, unknown>; unique?: boolean }>;
+    };
+  };
+  const found = (reply.cursor?.firstBatch ?? []).some(
+    (index) =>
+      index.unique === true &&
+      Object.keys(index.key ?? {}).length === 1 &&
+      index.key?.code === 1,
+  );
+  if (!found) {
+    throw new Error(
+      "PromoCode has no unique index on `code` — run `prisma db push` on this database before creating promo codes.",
+    );
+  }
+  codeIndexSeen = true;
+}
+
 /** Exact-match lookup on the canonical code. Never a regex/scan. */
 export async function findPromoByCode(
   canonicalCode: string,
@@ -58,6 +96,7 @@ export interface CreateSeasonalPromoInput {
 export async function createSeasonalPromo(
   input: CreateSeasonalPromoInput,
 ): Promise<PromoCode> {
+  await assertCodeIndex();
   try {
     return await prisma.promoCode.create({
       data: {
@@ -90,6 +129,7 @@ export interface GenerateSingleUsePromoInput {
 export async function generateSingleUsePromo(
   input: GenerateSingleUsePromoInput,
 ): Promise<PromoCode> {
+  await assertCodeIndex();
   let lastDup: unknown;
   for (let attempt = 0; attempt < 3; attempt++) {
     try {

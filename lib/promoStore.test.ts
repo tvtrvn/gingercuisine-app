@@ -65,6 +65,7 @@ process.env.DATABASE_URL = testDatabaseUrl();
 
 const { prisma } = await import("./prisma");
 const {
+  assertCodeIndex,
   claimSingleUse,
   createSeasonalPromo,
   deletePromo,
@@ -288,6 +289,12 @@ describe("release + stamp", () => {
 });
 
 describe("create + lookup", () => {
+  // Pins the REAL reply shape of `listIndexes` (the guard's unit tests mock
+  // it): if this parser ever misread MongoDB, every create would be refused.
+  it("sees the unique index on code in the real database", async () => {
+    await expect(assertCodeIndex()).resolves.toBeUndefined();
+  });
+
   it("stores a seasonal code with its window and minimum", async () => {
     const code = nextCode();
     const startsAt = new Date("2026-09-01T04:00:00.000Z");

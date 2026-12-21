@@ -391,4 +391,128 @@ describe("POST /api/order — promo composition", () => {
     expect(findPromoMock).not.toHaveBeenCalled();
     expect(createOrderMock).not.toHaveBeenCalled();
   });
+
+  // Security round 2026-12-20. A cart the server cannot price used to answer
+  // PROMO_INVALID for an unknown code and the pricing error for a code that
+  // exists in ANY state — an existence oracle that never created an order.
+  it("an unpriceable cart answers the same whether the code is unknown, malformed, dead or live", async () => {
+    const unpriceable = (promoCode: string) => ({
+      ...payload({ promoCode, promoPercent: 10 }),
+      items: [{ menuItemId: "no-such-item", quantity: 1 }],
+    });
+    // `undefined` = the store is never asked (a malformed code stops earlier).
+    const cases: Array<[string, string, PromoCode | null | undefined]> = [
+      ["unknown", "NOSUCHCODE", null],
+      ["malformed", "not a code!", undefined],
+      ["live", "AUGUST2026", promoRow()],
+      ["switched off", "AUGUST2026", promoRow({ active: false })],
+      [
+        "used single-use",
+        "GC7K2M9XPQ",
+        promoRow({
+          code: "GC7K2M9XPQ",
+          kind: "single_use",
+          redeemedAt: new Date("2026-08-02T00:00:00Z"),
+        }),
+      ],
+    ];
+    const answers: string[] = [];
+    for (const [label, code, row] of cases) {
+      if (row !== undefined) findPromoMock.mockResolvedValueOnce(row);
+      const res = await post(unpriceable(code));
+      answers.push(`${res.status} ${JSON.stringify(await res.json())}`);
+      expect(claimMock, label).not.toHaveBeenCalled();
+      expect(createOrderMock, label).not.toHaveBeenCalled();
+    }
+    expect(new Set(answers).size, answers.join("\n")).toBe(1);
+  });
+
+  /** A promise the test settles by hand, to see what the route waits for. */
+  function deferred<T>() {
+    let resolve!: (value: T) => void;
+    const promise = new Promise<T>((r) => {
+      resolve = r;
+    });
+    return { promise, resolve };
+  }
+
+  // Un-awaited work can be frozen by a serverless host once the response is
+  // sent. The stamp links the code to its order (the staff-cancel release
+  // keys on it); the counter is the owner's "times used".
+  it("does not answer until the single-use stamp has landed", async () => {
+    findPromoMock.mockResolvedValueOnce(
+      promoRow({ code: "GC7K2M9XPQ", kind: "single_use" }),
+    );
+    claimMock.mockResolvedValueOnce("claimed");
+    const stamp = deferred<boolean>();
+    stampMock.mockReturnValueOnce(stamp.promise);
+
+    let answered = false;
+    const pending = post(
+      payload({ promoCode: "GC7K2M9XPQ", promoPercent: 10 }),
+    ).then((res) => {
+      answered = true;
+      return res;
+    });
+    await new Promise((r) => setTimeout(r, 25));
+    expect(answered).toBe(false);
+
+    stamp.resolve(true);
+    expect((await pending).status).toBe(201);
+  });
+
+  it("does not answer until the seasonal redemption has been counted", async () => {
+    findPromoMock.mockResolvedValueOnce(promoRow());
+    const counted = deferred<void>();
+    seasonalMock.mockReturnValueOnce(counted.promise);
+
+    let answered = false;
+    const pending = post(
+      payload({ promoCode: "AUGUST2026", promoPercent: 10 }),
+    ).then((res) => {
+      answered = true;
+      return res;
+    });
+    await new Promise((r) => setTimeout(r, 25));
+    expect(answered).toBe(false);
+
+    counted.resolve();
+    expect((await pending).status).toBe(201);
+  });
+
+  it("still answers 201 when the stamp or the count fails — the order exists", async () => {
+    findPromoMock.mockResolvedValueOnce(
+      promoRow({ code: "GC7K2M9XPQ", kind: "single_use" }),
+    );
+    claimMock.mockResolvedValueOnce("claimed");
+    stampMock.mockRejectedValueOnce(new Error("mongo unreachable"));
+    const stamped = await post(
+      payload({ promoCode: "GC7K2M9XPQ", promoPercent: 10 }),
+    );
+    expect(stamped.status).toBe(201);
+    // The order was placed, so the claim must NOT be released.
+    expect(releaseMock).not.toHaveBeenCalled();
+
+    findPromoMock.mockResolvedValueOnce(promoRow());
+    seasonalMock.mockRejectedValueOnce(new Error("mongo unreachable"));
+    const counted = await post(
+      payload({ promoCode: "AUGUST2026", promoPercent: 10 }),
+    );
+    expect(counted.status).toBe(201);
+  });
+
+  // The claim can land in the database and still throw here (reply lost on a
+  // socket reset). The token has to be known to the release before the call.
+  it("releases the claim when the claim call itself throws", async () => {
+    findPromoMock.mockResolvedValueOnce(
+      promoRow({ code: "GC7K2M9XPQ", kind: "single_use" }),
+    );
+    claimMock.mockRejectedValueOnce(new Error("socket reset"));
+    const res = await post(
+      payload({ promoCode: "GC7K2M9XPQ", promoPercent: 10 }),
+    );
+    expect(res.status).toBe(500);
+    expect(createOrderMock).not.toHaveBeenCalled();
+    expect(releaseMock).toHaveBeenCalledWith(claimMock.mock.calls[0][1]);
+  });
 });

@@ -70,7 +70,22 @@ export async function appendPromoAudit(
   entry: Omit<PromoAuditEntry, "at">,
 ): Promise<void> {
   try {
-    const log = await getPromoAuditLog();
+    // Read the row directly, NOT through the fail-open `getPromoAuditLog`: a
+    // read that fails must skip this write (the catch below), or one database
+    // blip would save `[entry]` over the whole stored history. A corrupt
+    // document is different — it is already lost, so it is replaced.
+    const row = await prisma.restaurantSetting.findUnique({
+      where: { key: PROMO_AUDIT_KEY },
+    });
+    let log: PromoAuditEntry[] = [];
+    if (row) {
+      try {
+        const parsed = JSON.parse(row.value) as unknown;
+        if (Array.isArray(parsed)) log = parsed as PromoAuditEntry[];
+      } catch {
+        // Corrupt JSON: start a fresh log.
+      }
+    }
     log.push({ ...entry, at: new Date().toISOString() });
     const payload = JSON.stringify(log.slice(-AUDIT_CAP));
     await prisma.restaurantSetting.upsert({

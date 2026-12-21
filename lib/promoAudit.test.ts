@@ -125,6 +125,34 @@ describe("appendPromoAudit", () => {
   });
 });
 
+// Security round 2026-12-20: the append used to read through the fail-open
+// reader, so ONE failed read made it write `[entry]` over the whole history.
+describe("appendPromoAudit — a failed read must not cost the history", () => {
+  const entry = { action: "created", summary: "x", actor: "sess:a" } as const;
+
+  it("writes nothing when the stored log cannot be read", async () => {
+    await appendPromoAudit({ ...entry, summary: "one" });
+    await appendPromoAudit({ ...entry, summary: "two" });
+    const before = kv.value;
+    expect(JSON.parse(before as string)).toHaveLength(2);
+
+    kv.failRead = true;
+    await expect(
+      appendPromoAudit({ ...entry, summary: "three" }),
+    ).resolves.toBeUndefined();
+
+    expect(kv.value).toBe(before);
+    expect(console.error).toHaveBeenCalled();
+  });
+
+  it("still replaces a corrupt document with a fresh log", async () => {
+    kv.value = "{ this is not json";
+    await appendPromoAudit({ ...entry, summary: "fresh" });
+    const log = JSON.parse(kv.value as string) as Array<{ summary: string }>;
+    expect(log.map((e) => e.summary)).toEqual(["fresh"]);
+  });
+});
+
 describe("getPromoAuditLog", () => {
   it("reads an empty log when nothing has been written yet", async () => {
     expect(await getPromoAuditLog()).toEqual([]);
